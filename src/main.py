@@ -1,4 +1,4 @@
-"""Simulador de Sistema de Arquivos - ETAPA 3 (segurança). Uso: python main.py [opções]"""
+"""Simulador de Sistema de Arquivos - Etapas 1 a 5. Uso: python main.py [opções]"""
 import argparse, getpass, re, shlex, sys
 from disk import Disk, DiskError, fmt_bytes
 from fs import FileSystem, FSError
@@ -12,6 +12,9 @@ from memoria import GerenciadorMemoria
 from mem_reservada import MemoriaError
 from processo import ProcessoError
 from syscall import Syscall, SyscallError
+from mutex import MutexError
+import escalonador_cpu as cpu_mod
+from escalonador_cpu import SimuladorCPU, CPUError
 import antivirus
 import acl
 
@@ -127,9 +130,12 @@ AJUDA = """
 
 [10] GERENCIAMENTO DE MEMÓRIA E PROCESSOS
 ---------------------------------------------------------------
-  create_process --name N --size 512KB --type critical|normal
-                 [--burst 8] [--priority 1] [--arrival 0]
-                 [--page 0] [--syscall read_disk:3:4]
+  create_process --name N [--size 16KB] [--type critical|normal]
+                 [--burst 8ms] [--priority 1] [--arrival 0]
+                 [--page 0] [--syscall "read_disk at 3ms (duration: 4ms)"]
+                 [--syscall random] [--thread "T1 lock Buf at 4ms hold 3ms"]
+                 (--size padrão 16KB, --type padrão normal; tempos aceitam 8 ou 8ms;
+                  syscall também aceita read_disk:3:4)
   terminate_process --name N       Encerrar processo
   ps                               Listar processos
   memory_status [--reserved|--virtual]  Consultar o estado da memória
@@ -144,6 +150,23 @@ AJUDA = """
   create_process --type critical exige MODO_KERNEL.
   Processos normais e o encerramento dos próprios processos normais
   estão disponíveis a qualquer usuário autenticado.
+
+[11] ESCALONAMENTO DE CPU, SYSCALLS E MUTEX (ETAPA 5)
+---------------------------------------------------------------
+  Ciclo de vida: NOVO -> PRONTO -> EXECUTANDO -> BLOQUEADO -> CONCLUÍDO
+  run_simulation --process N --steps K
+                                   Executa K ms do processo: cada ms referencia uma página
+                                   (HIT/PAGE FAULT, LRU), mostra a RAM e dispara syscalls
+  schedule --algorithm Priority_RR|RR --quantum 2ms
+                                   Escalona todos os processos (filas por prioridade,
+                                   Round-Robin em cada nível) e imprime as métricas
+  metrics                          WT, TAT, resposta, trocas de contexto, CPU, page faults
+  create_thread --process N --name T1
+  mutex_lock --process N --thread T1 --mutex M     Thread tenta o mutex (bloqueia se ocupado)
+  mutex_unlock --process N --thread T1 --mutex M   Libera e repassa à próxima thread da fila
+  mutex_status                     Estado dos mutexes e das threads
+  Prioridade: número menor = prioridade mais alta (1 = Alta). Opção de inicialização
+  --seed N torna reprodutíveis os eventos aleatórios (syscall random, referências).
 
 ---------------------------------------------------------------
   help                  Exibir este menu
@@ -194,22 +217,9 @@ def pop_all_opt(args, nome):
 
 
 def parse_syscalls(valores):
-    syscalls = []
-    for valor in valores:
-        partes = valor.rsplit(":", 2)
-        if len(partes) != 3:
-            raise SyscallError(
-                "Syscall inválida: use tipo:instante:duracao "
-                "(ex.: read_disk:3:4)."
-            )
-        tipo, disparo, duracao = partes
-        try:
-            syscall = Syscall(tipo, int(disparo), int(duracao))
-        except ValueError:
-            raise SyscallError("Instante e duração da syscall devem ser inteiros.")
-        syscall.validar()
-        syscalls.append(syscall)
-    return syscalls
+    """Devolve (lista de Syscall, aleatoria). Aceita o formato do enunciado
+    ("read_disk at 3ms (duration: 4ms)"), o legado (read_disk:3:4) e "random"."""
+    return cpu_mod.parse_syscalls(valores)
 
 
 def mostrar_io(fs, inicio, inicio_ssd):
@@ -683,6 +693,93 @@ def _mostrar_relatorio_periodico(mem):
         print("\n".join(linhas))
 
 
+def _cpu(fs):
+    """Simulador de CPU da Etapa 5 (criado sob demanda, preservado na sessão)."""
+    if getattr(fs, "cpu", None) is None:
+        fs.cpu = SimuladorCPU(_memoria(fs), getattr(fs, "cpu_seed", None))
+    return fs.cpu
+
+
+def _mostrar_criacao_etapa5(proc, io_aleatorio, planos_threads):
+    rotulo = cpu_mod.rotulo_prioridade(proc.prioridade)
+    print(f"[CRIAÇÃO DE PROCESSO] PID: {proc.pid} | Nome: {proc.nome} | "
+          f"Prioridade: {proc.prioridade} ({rotulo})")
+    if proc.tipo == "critical":
+        print("Alocação     : Área Reservada (contígua, processo crítico)")
+    else:
+        print("Alocação     : Memória Virtual Paginada (Tabela de Páginas criada)")
+    print(f"Tipo/Burst   : {proc.tipo} | Burst: {proc.burst}ms | Chegada: {proc.tempo_chegada}ms")
+    agendadas = [f"Agendada para t={s.instante_disparo}ms "
+                 f"(Duração do Bloqueio: {s.duracao_bloqueio}ms) [{s.tipo}]"
+                 for s in proc.syscalls]
+    if io_aleatorio:
+        agendadas.append("Evento Aleatório Habilitado")
+    if not agendadas:
+        agendadas = ["Nenhuma"]
+    print(f"Syscall/I/O  : {agendadas[0]}")
+    for extra in agendadas[1:]:
+        print(f"               {extra}")
+    for s in proc.syscalls:
+        if s.instante_disparo > proc.burst:
+            print(f"Aviso        : syscall '{s.tipo}' em t={s.instante_disparo}ms está além "
+                  f"do burst ({proc.burst}ms) e nunca será disparada.")
+    for tid, mutex, instante, hold in planos_threads:
+        print(f"Thread       : {tid} -> lock '{mutex}' em t={instante}ms (hold {hold}ms)")
+    print(f"Estado Inicial: {proc.estado}")
+
+
+def executar_cpu(fs, cmd, a):
+    """Executa comandos da Etapa 5; retorna se reconheceu o comando."""
+    comandos = {"run_simulation", "schedule", "metrics", "create_thread",
+                "mutex_lock", "mutex_unlock", "mutex_status"}
+    if cmd not in comandos:
+        return False
+    mem = _memoria(fs)
+    sim = _cpu(fs)
+
+    def processo(nome):
+        proc = mem.processos.get(nome)
+        if proc is None:
+            raise CPUError(f"Processo '{nome}' não encontrado.")
+        return proc
+
+    if cmd == "run_simulation":
+        nome, passos = pop_opt(a, "--process"), pop_opt(a, "--steps")
+        if a or nome is None:
+            raise FSError("Use: run_simulation --process N [--steps K]")
+        passos = cpu_mod.parse_tempo(passos, "steps") if passos is not None else 1
+        print("\n".join(sim.run_simulation(processo(nome), passos)))
+    elif cmd == "schedule":
+        algoritmo = pop_opt(a, "--algorithm") or "Priority_RR"
+        quantum = pop_opt(a, "--quantum")
+        if a or quantum is None:
+            raise FSError("Use: schedule --algorithm Priority_RR|RR --quantum 2ms")
+        print("\n".join(sim.escalonar(cpu_mod.parse_tempo(quantum, "quantum"), algoritmo)))
+    elif cmd == "metrics":
+        if a:
+            raise FSError("Use: metrics")
+        print("\n".join(sim.relatorio_metricas()))
+    elif cmd == "create_thread":
+        nome, tid = pop_opt(a, "--process"), pop_opt(a, "--name")
+        if a or nome is None or tid is None:
+            raise FSError("Use: create_thread --process N --name T1")
+        sim.criar_thread(processo(nome), tid)
+        print(f"Thread '{tid}' criada no processo '{nome}' (PID {processo(nome).pid}).")
+    elif cmd in ("mutex_lock", "mutex_unlock"):
+        nome, tid = pop_opt(a, "--process"), pop_opt(a, "--thread")
+        mutex = pop_opt(a, "--mutex")
+        if a or nome is None or tid is None or mutex is None:
+            raise FSError(f"Use: {cmd} --process N --thread T1 --mutex M")
+        acao = sim.lock if cmd == "mutex_lock" else sim.unlock
+        print("\n".join(acao(processo(nome), tid, mutex)))
+    else:
+        if a:
+            raise FSError("Use: mutex_status")
+        sim.sincronizar()
+        print("\n".join(sim.status_mutex()))
+    return True
+
+
 def executar_memoria(fs, cmd, a):
     """Executa comandos da Etapa 4; retorna se reconheceu o comando."""
     comandos = {
@@ -702,23 +799,34 @@ def executar_memoria(fs, cmd, a):
         chegada_texto = pop_opt(a, "--arrival")
         paginas_texto = pop_all_opt(a, "--page")
         syscalls_texto = pop_all_opt(a, "--syscall")
-        if a or nome is None or tamanho is None or tipo is None:
+        threads_texto = pop_all_opt(a, "--thread")
+        if a or nome is None:
             raise FSError(
-                "Use: create_process --name N --size 512KB --type critical|normal "
-                "[--burst 8] [--priority 1] [--syscall read_disk:3:4]"
+                "Use: create_process --name N [--size 16KB] [--type critical|normal] "
+                '[--burst 8ms] [--priority 1] [--syscall "read_disk at 3ms (duration: 4ms)"|random]'
             )
+        tamanho = tamanho if tamanho is not None else "16KB"
+        tipo = tipo if tipo is not None else "normal"
         try:
             bytes_tamanho = parse_size(tamanho)
         except FSError as erro:
             raise MemoriaError(str(erro))
         try:
-            burst = int(burst_texto) if burst_texto is not None else None
+            burst = cpu_mod.parse_tempo(burst_texto, "burst") if burst_texto is not None else None
             prioridade = int(prioridade_texto) if prioridade_texto is not None else 0
-            chegada = int(chegada_texto) if chegada_texto is not None else 0
+            chegada = cpu_mod.parse_tempo(chegada_texto, "chegada") if chegada_texto is not None else 0
             referencias = [int(pagina) for pagina in paginas_texto]
         except ValueError:
             raise FSError("Burst, prioridade, chegada e páginas devem ser inteiros.")
-        syscalls = parse_syscalls(syscalls_texto)
+        syscalls, io_aleatorio = parse_syscalls(syscalls_texto)
+        planos_threads = cpu_mod.parse_threads(threads_texto)
+        burst_efetivo = burst if burst is not None else 1
+        for tid, _, instante, _ in planos_threads:
+            if instante > burst_efetivo:
+                raise CPUError(
+                    f"Thread '{tid}': lock em t={instante}ms está além do burst "
+                    f"({burst_efetivo}ms) e nunca ocorreria."
+                )
         if tipo == "critical":
             fs.sec.exigir_kernel("create_process (critical)")
         proc = mem.criar_processo(
@@ -732,6 +840,10 @@ def executar_memoria(fs, cmd, a):
             referencias_paginas=referencias,
             tempo_chegada=chegada,
         )
+        proc.io_aleatorio = io_aleatorio
+        if planos_threads:
+            _cpu(fs).registrar_planos(proc, planos_threads)
+        _mostrar_criacao_etapa5(proc, io_aleatorio, planos_threads)
         if proc.tipo == "critical":
             inicio, fim = mem.reservada.alocacoes[proc.nome]
             print("Alocado de forma contígua na Área Reservada: "
@@ -898,6 +1010,8 @@ def executar(fs, linha, ssd=None, raid=None, ler_senha=None):
         return
     if executar_memoria(fs, cmd, a):
         return
+    if executar_cpu(fs, cmd, a):
+        return
     if executar_io(fs, cmd, a):
         return
     if ssd is not None and executar_ssd(ssd, cmd, a):
@@ -983,6 +1097,8 @@ def main():
     ap.add_argument("--replace", default="lru",
                     choices=["lru", "second_chance", "fifo"],
                     help="algoritmo de substituição de páginas")
+    ap.add_argument("--seed", type=int, default=None,
+                    help="semente dos eventos aleatórios da Etapa 5 (syscall random, referências)")
     ap.add_argument("--script")
     ap.add_argument("--root-password", default="root",
                     help="senha inicial do superusuário (padrão: root; troque com 'passwd')")
@@ -999,6 +1115,7 @@ def main():
     fs.device, fs.ssd = o.device, ssd
     raid = RAID5(total_disks=o.raid_disks, block_size=o.block_size)
     fs.raid = raid
+    fs.cpu_seed = o.seed
 
     def rodar(l, ler_senha):
         try:
@@ -1006,7 +1123,7 @@ def main():
         except PrivilegeError as e:
             print(e)
         except (FSError, DiskError, SSDError, RAIDError, SecurityError,
-                MemoriaError, ProcessoError, SyscallError) as e:
+                MemoriaError, ProcessoError, SyscallError, MutexError) as e:
             print(f"Erro: {e}")
         except NotImplementedError as e:
             print(f"[PENDENTE] {e}")

@@ -71,6 +71,10 @@ class MemoriaVirtual:
         self.acessos = self.hits = self.faults = 0
         self.swap_in = self.swap_out = self.descartes = 0
         self.faults_por_pid = {}
+        # Etapa 5: relógio externo (ms globais do escalonador) e último acesso
+        self.relogio_externo = None
+        self.ultimo_evento = None
+        self._ultima_vitima = None
 
     # utilidades
     def _auditar(self, evento, detalhe):
@@ -252,9 +256,14 @@ class MemoriaVirtual:
         tabela = self._proc(proc)
         verbo, escrita, pagina = self._parse_instrucao(instrucao)
         self._validar_pagina(proc, tabela, pagina)
-        self.relogio += MS_POR_ACESSO
+        if self.relogio_externo is None:
+            self.relogio += MS_POR_ACESSO
+        else:   # Etapa 5: o escalonador dita o tempo (sempre monotônico)
+            self.relogio = max(self.relogio, self.relogio_externo)
         self.acessos += 1
+        self._ultima_vitima = None
         entrada = tabela[pagina]
+        era_hit = entrada.frame is not None
         tipo = "escrita" if escrita else "leitura"
         linhas = [
             "[CPU - REFERÊNCIA DE MEMÓRIA EM EXECUÇÃO]",
@@ -274,6 +283,11 @@ class MemoriaVirtual:
             self._tratar_page_fault(proc, pagina, entrada, linhas)
         entrada.ref = True
         entrada.ultimo_acesso = self.relogio
+        self.ultimo_evento = {
+            "pid": proc.pid, "pagina": pagina, "hit": era_hit,
+            "frame": entrada.frame, "vitima": self._ultima_vitima,
+            "tempo": self.relogio, "escrita": escrita, "politica": self.politica,
+        }
         if escrita:
             entrada.sujo = True
             linhas.append(f"- Página {pagina} marcada como modificada (dirty).")
@@ -366,6 +380,11 @@ class MemoriaVirtual:
         pid, pag = self.molduras[vitima]
         proc_v = self.processos[pid]
         e = self.tabelas[pid][pag]
+        self._ultima_vitima = {
+            "pid": pid, "pagina": pag, "frame": vitima,
+            "idade": self.relogio - e.ultimo_acesso,
+            "destino": "swap" if (e.sujo or e.slot is None) else "descartada",
+        }
         self.fila.remove(vitima)
         if e.sujo or e.slot is None:
             if e.slot is None:
