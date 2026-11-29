@@ -19,6 +19,7 @@ class Processo:
     syscalls: list = field(default_factory=list)
     referencias_paginas: list = field(default_factory=list)
     tempo_chegada: int = 0
+    io_aleatorio: bool = False  # '--syscall random': I/O sorteado pelo escalonador
 
     estado: str = field(init=False, default="NOVO")
     burst_restante: Optional[int] = field(init=False, default=None)

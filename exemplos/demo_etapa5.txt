@@ -1,0 +1,23 @@
+# Etapa 5 - Gerenciamento de Processos e Concorrência
+# Execute com apenas 2 molduras de RAM dinâmica para forçar PAGE FAULT com substituição LRU:
+#   python src/main.py --ram 4104KB --reserved 4MB --page-size 4KB --swap 256KB --replace lru --seed 7 --script exemplos/demo_etapa5.txt
+login --user root --password root
+
+# 5.1 - Criação com perfil de I/O (syscall agendada e syscall aleatória) e threads
+create_process --name "App_Web" --burst 8ms --priority 1 --syscall "read_disk at 3ms (duration: 4ms)"
+create_process --name "App_Render" --burst 5ms --priority 2 --thread "T1 lock Buffer_Video at 1ms hold 3ms" --thread "T2 lock Buffer_Video at 2ms hold 2ms"
+create_process --name "App_Calc" --burst 4ms --priority 1 --syscall "random"
+ps
+
+# 5.2 - Execução passo a passo com referências a páginas, RAM e LRU
+# 5.3 - ao atingir t=3ms a syscall de App_Web bloqueia o processo
+run_simulation --process App_Web --steps 3
+
+# 5.3 - concorrência de threads: T2 disputa o mutex ocupado por T1 e fica BLOQUEADO
+run_simulation --process App_Render --steps 2
+mutex_status
+
+# 5.4 - escalonamento combinado (prioridades + Round-Robin) e métricas
+schedule --algorithm Priority_RR --quantum 2ms
+mutex_status
+ps
