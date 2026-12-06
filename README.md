@@ -1,5 +1,7 @@
 # Simulador de Sistema de Arquivos
 
+[![Abrir no Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/liito-0/simulador-fs/blob/main/simulador.ipynb)
+
 Simulador didático de Sistemas Operacionais escrito em Python. O projeto reúne em uma interface de comandos:
 
 - hierarquia de diretórios e operações CRUD;
@@ -70,6 +72,7 @@ exemplos/demo_seguranca.txt
 exemplos/demo_acl_cripto_av.txt
 exemplos/demo_memoria_reservada.txt
 exemplos/demo_memoria_virtual.txt
+exemplos/demo_etapa5.txt
 ```
 
 Windows:
@@ -82,6 +85,7 @@ py src/main.py --script exemplos/demo_raid.txt
 py src/main.py --script exemplos/demo_seguranca.txt
 py src/main.py --script exemplos/demo_acl_cripto_av.txt
 py src/main.py --script exemplos/demo_memoria_reservada.txt
+py src/main.py --ram 4104KB --reserved 4MB --page-size 4KB --swap 256KB --replace lru --seed 7 --script exemplos/demo_etapa5.txt
 ```
 
 Linux substitui `py` por `python3`.
@@ -182,6 +186,15 @@ O estado pode ter espaço livre total suficiente, mas fragmentação externa imp
 
 Os endereços físicos da região dinâmica começam após a área reservada.
 
+### Processos, threads e escalonador (Etapa 5)
+
+`escalonador_cpu.py` simula a CPU com processos que têm tempo de execução (burst), prioridade, syscalls de E/S e threads.
+
+- algoritmos: `Priority_RR` (prioridade + Round-Robin, padrão) e `RR` (Round-Robin puro);
+- syscalls agendadas ou aleatórias bloqueiam o processo durante a E/S e o devolvem à fila ao terminar;
+- threads disputam mutex: a thread que encontra o mutex ocupado fica BLOQUEADA e entra na fila de espera;
+- o escalonador contabiliza tempo de espera e bloqueio de cada processo e exibe as métricas ao final.
+
 ## Comandos principais
 
 Os comandos são texto sequencial. Argumentos são separados por espaços e opções usam `--opcao valor`.
@@ -266,6 +279,16 @@ Os discos são numerados a partir de `1`.
 | `memory_policy [lru\|second_chance\|fifo]` | consulta ou troca substituição |
 | `translate_address --process N --page K` | consulta tradução sem executar acesso |
 | `execute_step --process N --instruction "LOAD_DATA Página 2"` | gera hit ou PAGE FAULT |
+
+### Processos e escalonamento
+
+| Comando | Finalidade |
+|---|---|
+| `create_process --name N --burst 8ms --priority 1 [--syscall "..."] [--thread "..."]` | cria processo com perfil de E/S e threads |
+| `ps` | lista processos e estados |
+| `run_simulation --process N --steps K` | executa K passos de um processo |
+| `mutex_status` | mostra donos e filas de espera dos mutex |
+| `schedule --algorithm Priority_RR\|RR --quantum 2ms` | escalona todos os processos e mostra métricas |
 
 ## Estados de falha
 
