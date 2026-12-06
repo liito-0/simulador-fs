@@ -1,4 +1,4 @@
-# Simulador de Sistema de Arquivos
+# Simulador de Sistema Operacional Modular
 
 [![Abrir no Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/liito-0/simulador-fs/blob/main/simulador.ipynb)
 
@@ -9,7 +9,8 @@ Simulador didático de Sistemas Operacionais escrito em Python. O projeto reúne
 - requisições de entrada e saída e escalonamento de disco HDD;
 - armazenamento em SSD e RAID 5;
 - autenticação, privilégios, ACL, criptografia didática e antivírus;
-- área reservada contígua e memória virtual paginada.
+- área reservada contígua e memória virtual paginada;
+- processos, threads, mutex e escalonador de CPU (Priority_RR e RR) com métricas.
 
 O estado é mantido em memória enquanto o programa está em execução. Não há montagem de um sistema de arquivos real nem persistência em disco.
 
@@ -339,7 +340,7 @@ py -m unittest discover -s tests -v
 python3 -m unittest discover -s tests -v
 ```
 
-Resultado da execução atual: **106 testes executados, todos aprovados**.
+Resultado da execução atual: **154 testes executados, todos aprovados**.
 
 ## Estrutura dos arquivos
 
