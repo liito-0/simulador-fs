@@ -12,6 +12,12 @@
 | Miguel Monteiro | ACL, criptografia, anti-vírus | `acl.py`, `cripto.py`, `antivirus.py` |
 | Miguel Monteiro | Região reservada, fragmentação externa, compactação, integração e shell de memória | `mem_reservada.py`, `memoria.py`, `processo.py`, `main.py` |
 | Giovanna Costa | Memória virtual: paginação, tradução, page fault, swap, LRU | `mem_virtual.py` |
+| Miguel Monteiro | Processos com perfil de E/S, syscalls agendadas/aleatórias, bloqueio e desbloqueio | `processo.py`, `syscall.py`, `memoria.py`, `main.py` |
+| Miguel Monteiro | Threads e mutex: disputa, bloqueio e fila de espera | `mutex.py`, `main.py` |
+| Giovanna Costa | Escalonador de CPU Priority_RR e RR com quantum, `run_simulation` e métricas | `escalonador_cpu.py`, `main.py` |
+| Giovanna Costa | Roteiro demonstrativo da Etapa 5 | `exemplos/demo_etapa5.txt` |
+| Miguel Monteiro | Testes de syscalls, mutex e integração de processos | `tests/test_etapa5.py` |
+| Giovanna Costa | Testes do escalonador de CPU | `tests/test_escalonador_cpu.py` |
 
 ## Fluxo com Git
 1. `main` fica sempre funcionando.
